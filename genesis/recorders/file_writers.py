@@ -5,6 +5,8 @@ from collections import defaultdict
 
 import numpy as np
 
+from PIL import Image, ImageDraw, ImageFont
+
 import genesis as gs
 from genesis.options.recorders import (
     CSVFile as CSVFileWriterOptions,
@@ -21,6 +23,13 @@ LOGGER = logging.getLogger(__name__)
 
 # Gap in pixels between the overlays of a video frame, and between them and the edges of the frame
 OVERLAY_MARGIN = 16
+# The labels of a video frame: the size of their font and the padding of their box in pixels, and the colors of the box,
+# its border and the text, in the style of the HUD plots (see plotters.py)
+LABEL_FONT_SIZE = 16
+LABEL_PADDING = 6
+LABEL_BOX_COLOR = (14, 18, 26, 190)
+LABEL_BORDER_COLOR = (68, 86, 114, 255)
+LABEL_TEXT_COLOR = (232, 238, 248, 255)
 
 
 class BaseFileWriter(Recorder):
@@ -78,18 +87,54 @@ class VideoFileWriter(BaseFileWriter):
 
     def _get_frame(self):
         frame = super()._get_frame()
+        # The images of a sequence or a stack side by side, the first one on the left
+        is_tiled = not isinstance(frame, np.ndarray) or frame.ndim == 4
+        tiles_width = [tile.shape[1] for tile in frame] if is_tiled else [frame.shape[1]]
+        n_tiles = len(tiles_width)
+        if is_tiled:
+            frame = np.concatenate(frame, axis=1)
+        if self._options.labels:
+            if len(self._options.labels) != n_tiles:
+                gs.raise_exception(
+                    f"[{type(self).__name__}] {len(self._options.labels)} labels for frames of {n_tiles} images."
+                )
+            if frame.ndim != 3:
+                gs.raise_exception(f"[{type(self).__name__}] Labels are written on color frames [H, W, RGB] alone.")
+            # The boxes and the texts are drawn on a transparent layer, then composited over the frame
+            image = Image.fromarray(frame).convert("RGBA")
+            layer = Image.new("RGBA", image.size)
+            draw = ImageDraw.Draw(layer)
+            font = ImageFont.load_default(size=LABEL_FONT_SIZE)
+            tiles_start = np.cumsum([0, *tiles_width[:-1]])
+            for tile_start, label in zip(tiles_start, self._options.labels):
+                x = tile_start + OVERLAY_MARGIN + LABEL_PADDING
+                y = OVERLAY_MARGIN + LABEL_PADDING
+                _, _, right, bottom = draw.textbbox((x, y), label, font=font)
+                draw.rectangle(
+                    (x - LABEL_PADDING, y - LABEL_PADDING, right + LABEL_PADDING, bottom + LABEL_PADDING),
+                    fill=LABEL_BOX_COLOR,
+                    outline=LABEL_BORDER_COLOR,
+                )
+                draw.text((x, y), label, font=font, fill=LABEL_TEXT_COLOR)
+            frame = np.array(Image.alpha_composite(image, layer).convert("RGB"))
         if not self._options.overlays:
             return frame
         if frame.ndim != 3:
             gs.raise_exception(f"[{type(self).__name__}] Overlays are blended into color frames [H, W, RGB] alone.")
         # The frame may be a view of a buffer its source reuses, which the blending leaves untouched
-        frame = frame.copy()
+        if not is_tiled and not self._options.labels:
+            frame = frame.copy()
         frame_height, frame_width = frame.shape[:2]
         alpha = self._options.overlay_alpha
-        is_top = self._options.overlay_corner.startswith("top")
-        is_left = self._options.overlay_corner.endswith("left")
-        offset = OVERLAY_MARGIN
-        for overlay in self._options.overlays:
+        corners = self._options.overlay_corner
+        if isinstance(corners, str):
+            corners = (corners,) * len(self._options.overlays)
+        # The overlays sharing a corner are stacked from it
+        offsets = dict.fromkeys(corners, OVERLAY_MARGIN)
+        for overlay, corner in zip(self._options.overlays, corners):
+            offset = offsets[corner]
+            is_top = corner.startswith("top")
+            is_left = corner.endswith("left")
             # The opacity of each pixel of the plot scales that of the overlay, a translucent panel letting the frame
             # show through
             image = overlay.get_image_array(with_alpha=True)
@@ -103,7 +148,7 @@ class VideoFileWriter(BaseFileWriter):
             region = frame[y : y + height, x : x + width]
             pixels_alpha = alpha / 255.0 * image[..., 3:]
             region[:] = pixels_alpha * image[..., :3] + (1.0 - pixels_alpha) * region
-            offset += height + OVERLAY_MARGIN
+            offsets[corner] = offset + height + OVERLAY_MARGIN
         return frame
 
     def process(self, data, cur_time):

@@ -197,15 +197,20 @@ def test_plotter(tmp_path, monkeypatch, mpl_agg_backend, png_snapshot):
             mean_window=3,
         ),
     )
-    background = np.full((240, 320, 3), (40, 90, 160), dtype=np.uint8)
+    # Two views shown side by side, each with its label
+    views = (
+        np.full((240, 160, 3), (40, 90, 160), dtype=np.uint8),
+        np.full((240, 160, 3), (160, 90, 40), dtype=np.uint8),
+    )
     overlay_writer = scene.add_recorder(
-        data_func=lambda: background,
+        data_func=lambda: views,
         rec_options=gs.recorders.VideoFile(
             hz=1.0 / DT / 2,
             filename=tmp_path / "overlay.mp4",
             overlays=(hud_plotter,),
-            overlay_corner="bottom_left",
+            overlay_corner=("bottom_left",),
             overlay_alpha=OVERLAY_ALPHA,
+            labels=("left", "right"),
         ),
     )
 
@@ -229,9 +234,11 @@ def test_plotter(tmp_path, monkeypatch, mpl_agg_backend, png_snapshot):
     for rgb_diff in np.diff([data for data, _ in plot_buffers], axis=0):
         assert rgb_diff.max() > 10.0
 
-    # The plot is blended into the bottom left corner of the last frame, a margin away from its edges, each of its pixels
-    # as opaque as the overlay times the pixel itself, and the rest of the frame is left as it is
+    # The plot is blended into the bottom left corner of the last frame, a margin away from its edges, each of its
+    # pixels as opaque as the overlay times the pixel itself, the labels are written in the top left corner of each
+    # view, and the rest of the frame is left as it is
     frame = [data for writer, data, _ in buffers if writer is overlay_writer][-1]
+    background = np.concatenate(views, axis=1)
     plot_image = hud_plotter.get_image_array(with_alpha=True)
     height, width = plot_image.shape[:2]
     region = (
@@ -243,7 +250,13 @@ def test_plotter(tmp_path, monkeypatch, mpl_agg_backend, png_snapshot):
         frame[region], pixels_alpha * plot_image[..., :3] + (1.0 - pixels_alpha) * background[region], atol=1
     )
     frame[region] = background[region]
-    assert_equal(frame, background)
+    for i_view in range(len(views)):
+        label_region = (
+            slice(OVERLAY_MARGIN, 2 * OVERLAY_MARGIN),
+            slice(160 * i_view + OVERLAY_MARGIN, 160 * i_view + 48),
+        )
+        assert np.abs(frame[label_region] - background[label_region].astype(float)).mean() > 20.0
+    assert_equal(frame[3 * OVERLAY_MARGIN :], background[3 * OVERLAY_MARGIN :])
 
     # Intentionally do not stop the recording to test the destructor
     # scene.stop_recording()

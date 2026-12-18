@@ -59,7 +59,8 @@ class VideoFile(BaseFileWriterOptions):
     Stream video frames to file using PyAV.
 
     The PyAV writer streams data directly to the file instead of buffering it in memory. Incoming data should either be
-    grayscale [H, W] or color [H, W, RGB] where values are uint8 (0, 255).
+    grayscale [H, W] or color [H, W, RGB] where values are uint8 (0, 255), or a sequence of color images of the same
+    height, such as the views of several cameras, which every frame shows side by side, the first one on the left.
 
     Parameters
     ----------
@@ -81,11 +82,15 @@ class VideoFile(BaseFileWriterOptions):
         Plots blended into every color frame, as `scene.add_recorder` returns them for plot options such as
         `MPLLinePlot`, stacked from the corner `overlay_corner` in the given order. A plot added to the scene before the
         video shows in each frame what it plotted at the same step. Empty by default.
-    overlay_corner: str
+    overlay_corner: str | tuple[str, ...]
         The corner of the frame the overlays are stacked from, one of "top_left", "top_right", "bottom_left" and
-        "bottom_right". Defaults to "top_right".
+        "bottom_right", or the corner of each overlay, those sharing a corner being stacked from it in their order.
+        Defaults to "top_right".
     overlay_alpha: float
         The opacity of the overlays, from 0 (invisible) to 1 (hiding the frame behind them). Defaults to 0.85.
+    labels: tuple[str, ...]
+        Texts written in the top left corner of every frame, on a dark translucent box, one for each image of a stack
+        of images shown side by side, or a single one for a single image. Empty by default.
     """
 
     filename: PathType = Field(pattern=r"(?i).*\.mp4$")
@@ -95,12 +100,18 @@ class VideoFile(BaseFileWriterOptions):
     bitrate: float = 1.0
     codec_options: dict[str, str] = Field(default_factory=dict)
     overlays: tuple[Any, ...] = Field(default=(), strict=False)
-    overlay_corner: Literal["top_left", "top_right", "bottom_left", "bottom_right"] = "top_right"
+    overlay_corner: (
+        Literal["top_left", "top_right", "bottom_left", "bottom_right"]
+        | Annotated[tuple[Literal["top_left", "top_right", "bottom_left", "bottom_right"], ...], Field(strict=False)]
+    ) = "top_right"
     overlay_alpha: UnitInterval = 0.85
+    labels: tuple[str, ...] = Field(default=(), strict=False)
 
     def model_post_init(self, context: Any) -> None:
         if self.codec and self.codec not in av.codecs_available:
             gs.raise_exception(f"[{type(self).__name__}] Codec '{self.codec}' not supported.")
+        if isinstance(self.overlay_corner, tuple) and len(self.overlay_corner) != len(self.overlays):
+            gs.raise_exception(f"[{type(self).__name__}] 'overlay_corner' must give one corner per overlay.")
 
 
 class CSVFile(BaseFileWriterOptions):
