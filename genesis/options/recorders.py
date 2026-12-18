@@ -11,6 +11,7 @@ from genesis.typing import (
     PositiveInt,
     PositiveVec2IType,
     StrArrayType,
+    UnitInterval,
     Vec3FArrayType,
     Vec3FType,
 )
@@ -76,6 +77,15 @@ class VideoFile(BaseFileWriterOptions):
         Defaults to 1.0.
     codec_options: dict[str, str]
         Additional low-level codec options that will be pass to ffmpeg. Empty by default.
+    overlays: tuple[Recorder, ...]
+        Plots blended into every color frame, as `scene.add_recorder` returns them for plot options such as
+        `MPLLinePlot`, stacked from the corner `overlay_corner` in the given order. A plot added to the scene before the
+        video shows in each frame what it plotted at the same step. Empty by default.
+    overlay_corner: str
+        The corner of the frame the overlays are stacked from, one of "top_left", "top_right", "bottom_left" and
+        "bottom_right". Defaults to "top_right".
+    overlay_alpha: float
+        The opacity of the overlays, from 0 (invisible) to 1 (hiding the frame behind them). Defaults to 0.85.
     """
 
     filename: PathType = Field(pattern=r"(?i).*\.mp4$")
@@ -84,6 +94,9 @@ class VideoFile(BaseFileWriterOptions):
     codec: str = ""
     bitrate: float = 1.0
     codec_options: dict[str, str] = Field(default_factory=dict)
+    overlays: tuple[Any, ...] = Field(default=(), strict=False)
+    overlay_corner: Literal["top_left", "top_right", "bottom_left", "bottom_right"] = "top_right"
+    overlay_alpha: UnitInterval = 0.85
 
     def model_post_init(self, context: Any) -> None:
         if self.codec and self.codec not in av.codecs_available:

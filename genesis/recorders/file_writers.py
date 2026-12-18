@@ -14,9 +14,13 @@ from genesis.options.recorders import (
 from genesis.utils.video_encoder import VideoEncoder
 
 from .base_recorder import Recorder
+from .plotters import BasePlotter
 from .recorder_manager import register_recording
 
 LOGGER = logging.getLogger(__name__)
+
+# Gap in pixels between the overlays of a video frame, and between them and the edges of the frame
+OVERLAY_MARGIN = 16
 
 
 class BaseFileWriter(Recorder):
@@ -46,6 +50,11 @@ class VideoFileWriter(BaseFileWriter):
     @gs.assert_unbuilt
     def build(self):
         self.encoder = None
+        for overlay in self._options.overlays:
+            if not isinstance(overlay, BasePlotter):
+                gs.raise_exception(
+                    f"[{type(self).__name__}] An overlay is a plot that 'scene.add_recorder' returns, got {overlay!r}."
+                )
 
         # Left fractional on purpose: the sampling period is not a whole number of frames per second in general, and
         # rounding it would make the video drift from the pace it was sampled at.
@@ -66,6 +75,34 @@ class VideoFileWriter(BaseFileWriter):
             codec_options=self._options.codec_options,
             is_threaded=True,
         )
+
+    def _get_frame(self):
+        frame = super()._get_frame()
+        if not self._options.overlays:
+            return frame
+        if frame.ndim != 3:
+            gs.raise_exception(f"[{type(self).__name__}] Overlays are blended into color frames [H, W, RGB] alone.")
+        # The frame may be a view of a buffer its source reuses, which the blending leaves untouched
+        frame = frame.copy()
+        frame_height, frame_width = frame.shape[:2]
+        alpha = self._options.overlay_alpha
+        is_top = self._options.overlay_corner.startswith("top")
+        is_left = self._options.overlay_corner.endswith("left")
+        offset = OVERLAY_MARGIN
+        for overlay in self._options.overlays:
+            # The image of a plot may carry an alpha channel, which the video has none of
+            image = overlay.get_image_array()[..., :3]
+            height, width = image.shape[:2]
+            if offset + height + OVERLAY_MARGIN > frame_height or width + 2 * OVERLAY_MARGIN > frame_width:
+                gs.raise_exception(
+                    f"[{type(self).__name__}] The overlays do not fit in frames of {frame_width}x{frame_height} pixels."
+                )
+            y = offset if is_top else frame_height - offset - height
+            x = OVERLAY_MARGIN if is_left else frame_width - OVERLAY_MARGIN - width
+            region = frame[y : y + height, x : x + width]
+            region[:] = alpha * image + (1.0 - alpha) * region
+            offset += height + OVERLAY_MARGIN
+        return frame
 
     def process(self, data, cur_time):
         # The copy is unconditional, which is what lets the frame be encoded asynchronously while the caller is free to
