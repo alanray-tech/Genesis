@@ -135,13 +135,14 @@ def test_plotter(tmp_path, monkeypatch, mpl_agg_backend, png_snapshot):
     DT = 0.01
     STEPS = 10
     HISTORY_LENGTH = 5
+    OVERLAY_ALPHA = 0.85
 
     # FIXME: Hijack video writter to keep track of all the frames that are being recorded
     buffers = []
 
     def process(self, data, cur_time):
         nonlocal buffers
-        buffers.append((data, cur_time))
+        buffers.append((self, data, cur_time))
 
     monkeypatch.setattr("genesis.recorders.file_writers.VideoFileWriter.process", process)
 
@@ -184,6 +185,29 @@ def test_plotter(tmp_path, monkeypatch, mpl_agg_backend, png_snapshot):
             show_window=False,
         ),
     )
+    hud_plotter = scene.add_recorder(
+        data_func=lambda: call_count,
+        rec_options=gs.recorders.MPLLinePlot(
+            hz=1.0 / DT / 2,
+            window_size=(160, 100),
+            show_window=False,
+            labels=("count",),
+            style="hud",
+            show_latest=True,
+            mean_window=3,
+        ),
+    )
+    background = np.full((240, 320, 3), (40, 90, 160), dtype=np.uint8)
+    overlay_writer = scene.add_recorder(
+        data_func=lambda: background,
+        rec_options=gs.recorders.VideoFile(
+            hz=1.0 / DT / 2,
+            filename=tmp_path / "overlay.mp4",
+            overlays=(hud_plotter,),
+            overlay_corner="bottom_left",
+            overlay_alpha=OVERLAY_ALPHA,
+        ),
+    )
 
     scene.build()
 
@@ -199,10 +223,27 @@ def test_plotter(tmp_path, monkeypatch, mpl_agg_backend, png_snapshot):
     assert np.isclose(plotter.line_plot.x_data[-1], (STEPS - 2) * DT, atol=gs.EPS)
     assert rgb_array_to_png_bytes(plotter.get_image_array()) == png_snapshot
 
-    assert len(buffers) == 5
-    assert_allclose([cur_time for _, cur_time in buffers], np.arange(STEPS)[::2] * DT, tol=gs.EPS)
-    for rgb_diff in np.diff([data for data, _ in buffers], axis=0):
+    plot_buffers = [(data, cur_time) for writer, data, cur_time in buffers if writer is plotter.video_writer]
+    assert len(plot_buffers) == 5
+    assert_allclose([cur_time for _, cur_time in plot_buffers], np.arange(STEPS)[::2] * DT, tol=gs.EPS)
+    for rgb_diff in np.diff([data for data, _ in plot_buffers], axis=0):
         assert rgb_diff.max() > 10.0
+
+    # The plot is blended into the bottom left corner of the last frame, a margin away from its edges, each of its pixels
+    # as opaque as the overlay times the pixel itself, and the rest of the frame is left as it is
+    frame = [data for writer, data, _ in buffers if writer is overlay_writer][-1]
+    plot_image = hud_plotter.get_image_array(with_alpha=True)
+    height, width = plot_image.shape[:2]
+    region = (
+        slice(background.shape[0] - OVERLAY_MARGIN - height, background.shape[0] - OVERLAY_MARGIN),
+        slice(OVERLAY_MARGIN, OVERLAY_MARGIN + width),
+    )
+    pixels_alpha = OVERLAY_ALPHA / 255.0 * plot_image[..., 3:]
+    assert_allclose(
+        frame[region], pixels_alpha * plot_image[..., :3] + (1.0 - pixels_alpha) * background[region], atol=1
+    )
+    frame[region] = background[region]
+    assert_equal(frame, background)
 
     # Intentionally do not stop the recording to test the destructor
     # scene.stop_recording()
@@ -413,6 +454,8 @@ def test_error_handling(tmp_path, caplog, mpl_agg_backend):
         gs.recorders.VideoFile(filename=tmp_path / "video.mp4", codec="no_such_codec")
     with pytest.raises(gs.GenesisException):
         gs.recorders.VideoFile(filename=tmp_path / "video.mp4", overlay_alpha=1.5)
+    with pytest.raises(gs.GenesisException, match="show_latest"):
+        gs.recorders.MPLLinePlot(labels=("a", "b"), text_only_labels=("b",))
     # A recorder that raises records no more, a reset included. Registered first, the rejection of a frame aborts the
     # step before the other recorders sample it. The first video rejects the frame the stop records, so it samples every
     # step, the reset and the stop, and the second one rejects its third frame.
@@ -525,9 +568,8 @@ def test_error_handling(tmp_path, caplog, mpl_agg_backend):
 
 
 @pytest.mark.required
-def test_video_writer(tmp_path, mpl_agg_backend):
+def test_video_writer(tmp_path):
     STEPS = 10
-    OVERLAY_ALPHA = 0.85
 
     scene = gs.Scene(
         show_viewer=False,
@@ -536,7 +578,7 @@ def test_video_writer(tmp_path, mpl_agg_backend):
     scene.add_entity(
         gs.morphs.Plane(),
     )
-    box = scene.add_entity(
+    scene.add_entity(
         gs.morphs.Box(
             size=(0.1, 0.1, 0.1),
             pos=(0.0, 0.0, 1.0),
@@ -547,24 +589,6 @@ def test_video_writer(tmp_path, mpl_agg_backend):
         pos=(2.0, 2.0, 2.0),
         lookat=(0.0, 0.0, 0.2),
         GUI=False,
-    )
-    plotter = scene.add_recorder(
-        data_func=lambda: box.get_pos()[2],
-        rec_options=gs.recorders.MPLLinePlot(
-            labels=("height",),
-            window_size=(160, 100),
-            show_window=False,
-        ),
-    )
-    video_overlay_path = tmp_path / "test_overlay.mp4"
-    scene.add_recorder(
-        data_func=lambda: camera.render(rgb=True, depth=False, segmentation=False, normal=False)[0],
-        rec_options=gs.recorders.VideoFile(
-            filename=video_overlay_path,
-            overlays=(plotter,),
-            overlay_corner="bottom_left",
-            overlay_alpha=OVERLAY_ALPHA,
-        ),
     )
     video_rgb_path = tmp_path / "test_rgb.mp4"
     scene.add_recorder(
@@ -585,32 +609,16 @@ def test_video_writer(tmp_path, mpl_agg_backend):
 
     for _ in range(STEPS):
         scene.step()
-    # The plot as the last step drew it, which the frame of that step shows
-    plot_image = plotter.get_image_array()
 
     scene.stop_recording()
 
     # Every sampled step must survive into the file: frames buffered by the encoder but never flushed, or dropped
     # because it fell behind, would leave a shorter video that a size check cannot distinguish from a complete one. Each
     # file holds the state before each step, then the state the run stopped at.
-    frames = {}
-    for video_path in (video_rgb_path, video_depth_path, video_overlay_path):
+    for video_path in (video_rgb_path, video_depth_path):
         assert video_path.exists(), "Recorded video file should exist"
         with av.open(video_path) as container:
-            frames[video_path] = [frame.to_ndarray(format="rgb24") for frame in container.decode(video=0)]
-        assert len(frames[video_path]) == STEPS + 1
-
-    # The plot is blended into the bottom left corner of the camera image, a margin away from its edges. Both videos are
-    # compressed, so the blend holds on average over the plot.
-    height, width = plot_image.shape[:2]
-    frame_height = camera.res[1]
-    region = (
-        slice(frame_height - OVERLAY_MARGIN - height, frame_height - OVERLAY_MARGIN),
-        slice(OVERLAY_MARGIN, OVERLAY_MARGIN + width),
-    )
-    camera_region = frames[video_rgb_path][STEPS - 1][region]
-    expected = OVERLAY_ALPHA * plot_image + (1.0 - OVERLAY_ALPHA) * camera_region
-    assert np.abs(frames[video_overlay_path][STEPS - 1][region] - expected).mean() < 5.0
+            assert sum(1 for _ in container.decode(video=0)) == STEPS + 1
 
 
 if __name__ == "__main__":

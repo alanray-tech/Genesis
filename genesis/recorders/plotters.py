@@ -55,6 +55,32 @@ MPL_PLOTTER_WINDOW_REFRESH_PERIOD = 0.1
 
 COLORS = itertools.cycle(("r", "g", "b", "c", "m", "y"))
 
+# The "hud" style of the line plots: colors of the panel, its axes and its text, and of the lines and their means
+HUD_PANEL_COLOR = (0.055, 0.07, 0.10, 0.82)
+HUD_BORDER_COLOR = (0.27, 0.34, 0.45, 1.0)
+HUD_AXES_COLOR = (0.086, 0.11, 0.157, 0.9)
+HUD_GRID_COLOR = (0.22, 0.27, 0.35, 1.0)
+HUD_TEXT_COLOR = (0.92, 0.95, 0.99, 1.0)
+HUD_TICK_COLOR = (0.61, 0.67, 0.75, 1.0)
+HUD_LINE_COLORS = ("#48e0ff", "#ff6fae", "#8cf27a", "#c8a2ff", "#ffd84a", "#ff9a5c")
+HUD_MEAN_COLORS = ("#ffc460", "#ffd1e6", "#e4ffb0", "#ede0ff", "#fff1b3", "#ffd6bd")
+HUD_FONT_SIZE = 8.5
+# The layout of the line plots writing their latest values, in points: the height of a row of text, the margin around
+# the figure, the room of the tick labels left of and below the axes, and the gap between two subplots
+TEXT_LAYOUT_ROW = 11.0
+TEXT_LAYOUT_PAD = 4.0
+TEXT_LAYOUT_TICKS_LEFT = 30.0
+TEXT_LAYOUT_TICKS_BOTTOM = 14.0
+TEXT_LAYOUT_GAP = 4.0
+
+
+def _format_value(value: float) -> str:
+    """Format a value with three significant digits at least and no exponent, "--" when it is not finite."""
+    if not math.isfinite(value):
+        return "--"
+    n_decimals = max(0, 2 - math.floor(math.log10(abs(value)))) if value != 0.0 else 0
+    return f"{value:,.{n_decimals}f}"
+
 
 class BasePlotter[T](Recorder[T]):
     def __init__(self, manager: "RecorderManager", options: BasePlotterOptions, data_func: Callable[[], T]):
@@ -99,14 +125,19 @@ class BasePlotter[T](Recorder[T]):
         """
         raise NotImplementedError(f"[{type(self).__name__}] _update_plot() is not implemented.")
 
-    def get_image_array(self):
+    def get_image_array(self, with_alpha: bool = False):
         """
         Capture the plot image as a video frame.
+
+        Parameters
+        ----------
+        with_alpha : bool
+            Whether to return the opacity of every pixel as a fourth channel. Defaults to False.
 
         Returns
         -------
         image_array : np.ndarray
-            The RGB image as a numpy array.
+            The RGB image, or the RGBA image with `with_alpha`, as a numpy array of 8-bit channels.
         """
         raise NotImplementedError(f"[{type(self).__name__}] get_image_array() is not implemented.")
 
@@ -278,21 +309,17 @@ class BasePyQtPlotter[T](BasePlotter[T]):
         # Qt widgets are driven from the thread that owns the application, which is the stepping thread here
         return False
 
-    def get_image_array(self):
+    def get_image_array(self, with_alpha: bool = False):
         """
-        Capture the plot image as a video frame.
-
-        Returns
-        -------
-        image_array : np.ndarray
-            The image as a numpy array in (b,g,r,a) format.
+        Capture the plot image as a video frame, see BasePlotter.get_image_array.
         """
         pixmap = self.widget.grab()
         qimage = pixmap.toImage()
 
         # pyqtgraph provides imageToArray but it always outputs (b,g,r,a) format
         # https://pyqtgraph.readthedocs.io/en/latest/api_reference/functions.html#pyqtgraph.functions.imageToArray
-        return pg.imageToArray(qimage, copy=True, transpose=True)
+        image = pg.imageToArray(qimage, copy=True, transpose=True)
+        return image[..., [2, 1, 0, 3]] if with_alpha else image[..., 2::-1]
 
 
 @register_recording(PyQtLinePlotterOptions)
@@ -450,22 +477,18 @@ class BaseMPLPlotter[T](BasePlotter[T]):
             finally:
                 self.fig = None
 
-    def get_image_array(self):
+    def get_image_array(self, with_alpha: bool = False):
         """
-        Capture the plot image as a video frame.
-
-        Returns
-        -------
-        image_array : np.ndarray
-            The RGB image as a numpy array.
+        Capture the plot image as a video frame, see BasePlotter.get_image_array.
         """
         from matplotlib.backends.backend_agg import FigureCanvasAgg
 
         if isinstance(self.fig.canvas, FigureCanvasAgg):
             # Read internal buffer
             width, height = self.fig.canvas.get_width_height(physical=True)
-            # The alpha channel is read as padding, so that the resampling below skips premultiplying it.
-            img = Image.frombuffer("RGBX", (width, height), self.fig.canvas.buffer_rgba())
+            # Without 'with_alpha', the alpha channel is read as padding, so that the resampling below skips
+            # premultiplying it
+            img = Image.frombuffer("RGBA" if with_alpha else "RGBX", (width, height), self.fig.canvas.buffer_rgba())
 
             # Rescale image if necessary. A high-DPI canvas holds a whole multiple of the window size along each axis,
             # which PIL reduces much faster than it resamples to an arbitrary size.
@@ -475,16 +498,14 @@ class BaseMPLPlotter[T](BasePlotter[T]):
                     img = img.reduce((width // window_width, height // window_height))
                 else:
                     img = img.resize((window_width, window_height), resample=Image.BOX)
-            rgb_array = np.asarray(img.convert("RGB"))
         else:
             # Slower but more generic fallback only if necessary
             buffer = io.BytesIO()
             self.fig.canvas.print_figure(buffer, format="png", dpi="figure")
             buffer.seek(0)
             img = Image.open(buffer)
-            rgb_array = np.asarray(img.convert("RGB"))
 
-        return rgb_array
+        return np.asarray(img.convert("RGBA" if with_alpha else "RGB"))
 
     @property
     def run_in_thread(self) -> bool:
@@ -509,6 +530,17 @@ class MPLLinePlotter(BaseMPLPlotter):
         self.caches_bbox: list[Any] = []
         self.cache_xmax: float = -1
         self.x_max_plot: float = -1
+        is_hud = self._options.style == "hud"
+        # The latest values, the means and the shading change outside of the lines, which blitting the lines alone
+        # would leave stale, so the figure is redrawn whole
+        self._is_blitting = not (is_hud or self._options.show_latest or self._options.mean_window is not None)
+        self.mean_lines: dict[str, list[plt.Line2D]] = {}
+        self.latest_texts: dict[str, list[Any]] = {}
+        self.fills: dict[str, Any] = {}
+        channels_label = set(itertools.chain.from_iterable(self.line_plot.subplot_structure.values()))
+        for label in self._options.text_only_labels:
+            if label not in channels_label:
+                gs.raise_exception(f"[{type(self).__name__}] Text-only label '{label}' is not the label of a line.")
 
         # Create figure and subplots
         n_subplots = len(self.line_plot.subplot_structure)
@@ -518,7 +550,15 @@ class MPLLinePlotter(BaseMPLPlotter):
         else:
             self.fig, axes = plt.subplots(n_subplots, 1, figsize=self.figsize, sharex=True, constrained_layout=True)
             self.axes = axes if isinstance(axes, (list, tuple, np.ndarray)) else [axes]
-        self.fig.suptitle(self._options.title)
+        # Constrained layouts leave out the texts above the axes, so the rows of the title, of the latest values and of
+        # the legend are laid out explicitly
+        is_text_layout = is_hud or self._options.show_latest
+        if is_hud:
+            self.fig.patch.set_facecolor(HUD_PANEL_COLOR)
+            self.fig.patch.set_edgecolor(HUD_BORDER_COLOR)
+            self.fig.patch.set_linewidth(1.0)
+        if not is_text_layout:
+            self.fig.suptitle(self._options.title)
 
         # Create lines for each subplot
         for subplot_idx, (subplot_key, channel_labels) in enumerate(self.line_plot.subplot_structure.items()):
@@ -526,6 +566,15 @@ class MPLLinePlotter(BaseMPLPlotter):
             ax.set_xlabel(self._options.x_label)
             ax.set_ylabel(self._options.y_label)
             ax.grid(True, alpha=0.3)
+            if is_hud:
+                ax.set_facecolor(HUD_AXES_COLOR)
+                ax.tick_params(colors=HUD_TICK_COLOR, labelsize=HUD_FONT_SIZE - 1, length=2)
+                ax.grid(True, color=HUD_GRID_COLOR, alpha=1.0, linewidth=0.6)
+                ax.xaxis.label.set_color(HUD_TICK_COLOR)
+                ax.yaxis.label.set_color(HUD_TICK_COLOR)
+                for spine in ax.spines.values():
+                    spine.set_color(HUD_GRID_COLOR)
+                ax.yaxis.set_major_locator(ticker.MaxNLocator(nbins=2))
             if self.line_plot.is_log_scale(subplot_key):
                 # A dashed grid line at every integer multiple within each decade, the ones at 2 and 5 labelled, so a
                 # value reads off the axis whatever the span of the data
@@ -545,17 +594,115 @@ class MPLLinePlotter(BaseMPLPlotter):
 
             if self.line_plot.is_dict_data and n_subplots > 1:
                 ax.set_title(subplot_key)
+                if is_hud:
+                    ax.title.set_color(HUD_TEXT_COLOR)
 
             subplot_lines = []
-
-            for color, channel_label in zip(COLORS, channel_labels):
-                (line,) = ax.plot([], [], color=color, label=channel_label, linewidth=2)
+            subplot_mean_lines = []
+            subplot_texts = []
+            for i_channel, (color, channel_label) in enumerate(zip(COLORS, channel_labels)):
+                mean_color = color
+                if is_hud:
+                    color = HUD_LINE_COLORS[i_channel % len(HUD_LINE_COLORS)]
+                    mean_color = HUD_MEAN_COLORS[i_channel % len(HUD_MEAN_COLORS)]
+                is_plotted = channel_label not in self._options.text_only_labels
+                # A line written alone takes no entry in the legend
+                (line,) = ax.plot(
+                    [],
+                    [],
+                    color=color,
+                    label=channel_label if is_plotted else "_nolegend_",
+                    linewidth=1.2 if is_hud else 2,
+                    visible=is_plotted,
+                )
                 subplot_lines.append(line)
+                if self._options.mean_window is not None:
+                    (mean_line,) = ax.plot(
+                        [],
+                        [],
+                        color=mean_color,
+                        label=f"{channel_label} ({self._options.mean_window}-avg)" if is_plotted else "_nolegend_",
+                        linewidth=2.2,
+                        linestyle="-" if is_hud else "--",
+                        visible=is_plotted,
+                    )
+                    subplot_mean_lines.append(mean_line)
+                if self._options.show_latest:
+                    # Stacked above the axes, the first line on top, left-aligned with the title (see the layout below)
+                    text = ax.annotate(
+                        "",
+                        xy=(0.0, 1.0),
+                        xycoords=("figure fraction", "axes fraction"),
+                        xytext=(0.0, TEXT_LAYOUT_GAP + TEXT_LAYOUT_ROW * (len(channel_labels) - 1 - i_channel)),
+                        textcoords="offset points",
+                        va="bottom",
+                        ha="left",
+                        color=color,
+                        fontsize=HUD_FONT_SIZE,
+                        fontweight="bold",
+                    )
+                    subplot_texts.append(text)
 
             self.lines[subplot_key] = subplot_lines
+            self.mean_lines[subplot_key] = subplot_mean_lines
+            self.latest_texts[subplot_key] = subplot_texts
 
         # Legend must be outside, otherwise it will not play well with blitting
-        self.fig.legend(ncol=sum(map(len, self.lines.values())), loc="outside lower center")
+        n_entries = sum(not line.get_label().startswith("_") for ax in self.axes for line in ax.get_lines())
+        if is_text_layout:
+            # Rows of text above each subplot: its title and the latest values of its lines
+            n_rows_above = max(
+                len(texts) + (self.line_plot.is_dict_data and n_subplots > 1) for texts in self.latest_texts.values()
+            )
+            width, height = (size * 72.0 / self.fig.dpi for size in self._options.window_size)
+            top = TEXT_LAYOUT_PAD + TEXT_LAYOUT_ROW * (bool(self._options.title) + n_rows_above) + TEXT_LAYOUT_GAP
+            bottom = (
+                TEXT_LAYOUT_PAD
+                + TEXT_LAYOUT_ROW * ((n_entries > 0) + bool(self._options.x_label))
+                + TEXT_LAYOUT_TICKS_BOTTOM
+            )
+            gap = TEXT_LAYOUT_ROW * n_rows_above + 2.0 * TEXT_LAYOUT_GAP
+            axes_height = (height - top - bottom - (n_subplots - 1) * gap) / n_subplots
+            left = TEXT_LAYOUT_PAD + TEXT_LAYOUT_TICKS_LEFT + TEXT_LAYOUT_ROW * bool(self._options.y_label)
+            self.fig.set_layout_engine("none")
+            self.fig.subplots_adjust(
+                left=left / width,
+                right=1.0 - 2.0 * TEXT_LAYOUT_PAD / width,
+                top=1.0 - top / height,
+                bottom=bottom / height,
+                hspace=gap / axes_height,
+            )
+            for texts in self.latest_texts.values():
+                for text in texts:
+                    text.xy = (TEXT_LAYOUT_PAD / width, 1.0)
+            # The title of a subplot sits above the rows of its latest values
+            for ax in self.axes:
+                ax.set_title(ax.get_title(), pad=TEXT_LAYOUT_ROW * (n_rows_above - 1) + TEXT_LAYOUT_GAP)
+            title = self.fig.suptitle(
+                self._options.title,
+                x=TEXT_LAYOUT_PAD / width,
+                y=1.0 - TEXT_LAYOUT_PAD / height,
+                ha="left",
+                va="top",
+                fontsize=HUD_FONT_SIZE + 1,
+            )
+            if is_hud:
+                title.set_color(HUD_TEXT_COLOR)
+                for ax in self.axes:
+                    ax.title.set_color(HUD_TEXT_COLOR)
+            self.fig.legend(
+                ncol=max(n_entries, 1),
+                loc="lower center",
+                bbox_to_anchor=(0.5, TEXT_LAYOUT_PAD / height),
+                frameon=False,
+                fontsize=HUD_FONT_SIZE - 1,
+                labelcolor=HUD_TICK_COLOR if is_hud else None,
+                handlelength=1.2,
+                columnspacing=1.0,
+                borderpad=0.0,
+            )
+        else:
+            self.fig.legend(ncol=max(n_entries, 1), loc="outside lower center")
         self.fig.canvas.draw()
 
         for ax in self.axes:
@@ -578,11 +725,13 @@ class MPLLinePlotter(BaseMPLPlotter):
                 subplot_y_data = self.line_plot.y_data[subplot_key]
                 subplot_ylim_data = None
                 # A value not available yet reads nan and leaves the limits alone, as does a value a logarithmic axis
-                # cannot show
+                # cannot show. A line written alone leaves them alone too.
                 is_log_scale = self.line_plot.is_log_scale(subplot_key)
                 all_y_values = [
                     y
-                    for y in itertools.chain.from_iterable(subplot_y_data.values())
+                    for label, values in subplot_y_data.items()
+                    if label not in self._options.text_only_labels
+                    for y in values
                     if math.isfinite(y) and (y > 0.0 or not is_log_scale)
                 ]
                 if all_y_values:
@@ -629,6 +778,11 @@ class MPLLinePlotter(BaseMPLPlotter):
             self.caches_bbox = [self.fig.canvas.copy_from_bbox(ax.bbox) for ax in self.axes]
             self.cache_xmax = self.line_plot.x_data[-2]
 
+        if not self._is_blitting:
+            self._update_whole_figure()
+            self.flush_events()
+            return
+
         # Update lines for each subplot
         for ax, cache_bbox, (subplot_key, subplot_lines) in zip(self.axes, self.caches_bbox, self.lines.items()):
             # Restore background and update line data for this subplot
@@ -646,10 +800,53 @@ class MPLLinePlotter(BaseMPLPlotter):
 
         self.flush_events()
 
+    def _update_whole_figure(self):
+        x_data = np.array(self.line_plot.x_data)
+        mean_window = self._options.mean_window
+        for ax, (subplot_key, subplot_lines) in zip(self.axes, self.lines.items()):
+            channel_labels = self.line_plot.subplot_structure[subplot_key]
+            for i_channel, (line, channel_label) in enumerate(zip(subplot_lines, channel_labels)):
+                y_data = np.array(self.line_plot.y_data[subplot_key][channel_label])
+                line.set_data(x_data, y_data)
+                text = f"{channel_label}: {_format_value(y_data[-1] if len(y_data) else math.nan)}"
+                if mean_window is not None:
+                    # The mean of the finite samples among the latest ones, those not available yet being left out
+                    is_finite = np.isfinite(y_data)
+                    sums = np.concatenate(((0.0,), np.cumsum(np.where(is_finite, y_data, 0.0))))
+                    counts = np.concatenate(((0,), np.cumsum(is_finite)))
+                    starts = np.maximum(np.arange(1, len(y_data) + 1) - mean_window, 0)
+                    n_samples = counts[1:] - counts[starts]
+                    means = np.full(len(y_data), math.nan)
+                    np.divide(sums[1:] - sums[starts], n_samples, out=means, where=n_samples > 0)
+                    self.mean_lines[subplot_key][i_channel].set_data(x_data, means)
+                    text += f"  (avg {_format_value(means[-1] if len(means) else math.nan)})"
+                if self._options.show_latest:
+                    self.latest_texts[subplot_key][i_channel].set_text(text)
+            if self._options.style == "hud":
+                fill = self.fills.pop(subplot_key, None)
+                if fill is not None:
+                    fill.remove()
+                first_line = next((line for line in subplot_lines if line.get_visible()), None)
+                if first_line is not None and len(x_data) > 1:
+                    y_data = first_line.get_ydata()
+                    self.fills[subplot_key] = ax.fill_between(
+                        x_data,
+                        y_data,
+                        ax.get_ylim()[0],
+                        where=np.isfinite(y_data),
+                        color=first_line.get_color(),
+                        alpha=0.16,
+                        linewidth=0.0,
+                    )
+        self.fig.canvas.draw()
+
     def cleanup(self):
         super().cleanup()
         self.line_plot.clear_data()
         self.lines.clear()
+        self.mean_lines.clear()
+        self.latest_texts.clear()
+        self.fills.clear()
         self.caches_bbox.clear()
         self.cache_xmax = -1
         self.x_max_plot = -1

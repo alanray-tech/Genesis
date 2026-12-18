@@ -11,7 +11,6 @@ import math
 import os
 
 import genesis as gs
-from genesis.utils.tools import RunningMean
 
 DT = 0.01
 RECORDING_HZ = 30.0
@@ -63,47 +62,57 @@ def main():
         GUI=False,
     )
 
-    # The plots read the values the loop below updates after every step
+    # The plots read the values the loop below updates after every step. They take the translucent "hud" style and
+    # write their latest values, the step rate with its mean over the latest half second, the rate over all the
+    # environments being written alone
     plot_values = {"step_rate": [math.nan, math.nan], "height": [math.nan]}
     step_rate_plot = scene.add_recorder(
-        data_func=lambda: {"physics step rate": plot_values["step_rate"]},
+        data_func=lambda: plot_values["step_rate"],
         rec_options=gs.recorders.MPLLinePlot(
-            labels={"physics step rate": ("steps/s", "env-steps/s")},
-            window_size=(440, 220),
-            show_window=False,
             hz=RECORDING_HZ,
+            title=f"Physics step rate ({args.n_envs} envs)",
+            window_size=(440, 230),
+            show_window=False,
+            labels=("steps/s", "env-steps/s"),
+            style="hud",
+            show_latest=True,
+            mean_window=round(0.5 * RECORDING_HZ),
+            text_only_labels=("env-steps/s",),
         ),
     )
     height_plot = scene.add_recorder(
-        data_func=lambda: {"top box height (m)": plot_values["height"]},
+        data_func=lambda: plot_values["height"],
         rec_options=gs.recorders.MPLLinePlot(
-            labels={"top box height (m)": ("height",)},
-            window_size=(440, 220),
-            show_window=False,
             hz=RECORDING_HZ,
+            title="Top box height (env 0)",
+            window_size=(440, 200),
+            show_window=False,
+            labels=("height (m)",),
+            style="hud",
+            show_latest=True,
         ),
     )
-    # The plots are added before the video, so that every frame shows them as they stand at its own step
+    # The plots are added before the video, so that every frame shows them as they stand at its own step. Their panels
+    # carry their own translucency, which the overlays keep at full opacity.
     scene.add_recorder(
         data_func=lambda: camera.render()[0],
         rec_options=gs.recorders.VideoFile(
-            filename=args.output,
             hz=RECORDING_HZ,
+            filename=args.output,
             overlays=(step_rate_plot, height_plot),
+            overlay_alpha=1.0,
         ),
     )
     scene.build(n_envs=args.n_envs)
 
-    # The step rate averages the physics time over a fifth of a simulated second, undefined until that much has run
-    physics_time = RunningMean(window=round(0.2 / DT))
     for _ in range(n_steps):
         scene.step()
-        physics_time.update(scene.timings["physics"])
-        plot_values["step_rate"] = [1.0 / physics_time.value, args.n_envs / physics_time.value]
+        step_rate = 1.0 / scene.timings["physics"]
+        plot_values["step_rate"] = [step_rate, args.n_envs * step_rate]
         plot_values["height"] = [boxes[-1].get_pos()[0, 2]]
     scene.stop_recording()
 
-    gs.logger.info(f"Physics at {1.0 / physics_time.value:.1f} steps/s, recorded to ~<{args.output}>~.")
+    gs.logger.info(f"Physics at {plot_values['step_rate'][0]:.1f} steps/s, recorded to ~<{args.output}>~.")
 
 
 if __name__ == "__main__":

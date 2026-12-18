@@ -90,8 +90,9 @@ class VideoFileWriter(BaseFileWriter):
         is_left = self._options.overlay_corner.endswith("left")
         offset = OVERLAY_MARGIN
         for overlay in self._options.overlays:
-            # The image of a plot may carry an alpha channel, which the video has none of
-            image = overlay.get_image_array()[..., :3]
+            # The opacity of each pixel of the plot scales that of the overlay, a translucent panel letting the frame
+            # show through
+            image = overlay.get_image_array(with_alpha=True)
             height, width = image.shape[:2]
             if offset + height + OVERLAY_MARGIN > frame_height or width + 2 * OVERLAY_MARGIN > frame_width:
                 gs.raise_exception(
@@ -100,7 +101,8 @@ class VideoFileWriter(BaseFileWriter):
             y = offset if is_top else frame_height - offset - height
             x = OVERLAY_MARGIN if is_left else frame_width - OVERLAY_MARGIN - width
             region = frame[y : y + height, x : x + width]
-            region[:] = alpha * image + (1.0 - alpha) * region
+            pixels_alpha = alpha / 255.0 * image[..., 3:]
+            region[:] = pixels_alpha * image[..., :3] + (1.0 - pixels_alpha) * region
             offset += height + OVERLAY_MARGIN
         return frame
 

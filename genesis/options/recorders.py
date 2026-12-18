@@ -308,9 +308,29 @@ class MPLLinePlot(BasePlotterOptions, LinePlotterMixinOptions):
         Whether the vertical axis of every subplot is logarithmic, or the keys of the subplots whose axis is.
     history_length: int
         The maximum number of previous data to store.
+    style: str
+        The look of the plot: "default", a white figure, or "hud", a dark translucent panel with a thin border, sparse
+        ticks, the area under the first line of each subplot shaded and the legend below the axes, made to be blended
+        into a video (see the overlays of VideoFile). Defaults to "default".
+    show_latest: bool
+        Whether to write the latest value of every line above its subplot, in the color of the line. The figure is then
+        redrawn whole at every sample, which costs more than updating the lines alone. Defaults to False.
+    mean_window: int | None
+        The number of latest samples whose mean every line also plots, as a second line, and writes next to its latest
+        value with `show_latest`. The figure is then redrawn whole at every sample. None by default, plotting no mean.
+    text_only_labels: tuple[str, ...]
+        The labels of the lines whose latest value is written alone, without plotting the line, such as a quantity
+        proportional to a plotted one whose scale would flatten it. They need `show_latest`. Empty by default.
     """
 
-    pass
+    style: Literal["default", "hud"] = "default"
+    show_latest: StrictBool = False
+    mean_window: PositiveInt | None = None
+    text_only_labels: tuple[str, ...] = Field(default=(), strict=False)
+
+    def model_post_init(self, context: Any) -> None:
+        if self.text_only_labels and not self.show_latest:
+            gs.raise_exception(f"[{type(self).__name__}] 'text_only_labels' needs 'show_latest'.")
 
 
 class MPLImagePlot(BasePlotterOptions):
