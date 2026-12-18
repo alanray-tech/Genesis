@@ -84,8 +84,8 @@ class VideoFile(BaseFileWriterOptions):
         video shows in each frame what it plotted at the same step. Empty by default.
     overlay_corner: str | tuple[str, ...]
         The corner of the frame the overlays are stacked from, one of "top_left", "top_right", "bottom_left" and
-        "bottom_right", or the corner of each overlay, those sharing a corner being stacked from it in their order.
-        Defaults to "top_right".
+        "bottom_right", or the corner of each overlay, those sharing a corner being stacked from it in their order,
+        below the labels in a top corner. Defaults to "top_right".
     overlay_alpha: float
         The opacity of the overlays, from 0 (invisible) to 1 (hiding the frame behind them). Defaults to 0.85.
     labels: tuple[str, ...]

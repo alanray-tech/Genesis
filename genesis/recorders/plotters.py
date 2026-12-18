@@ -55,7 +55,8 @@ MPL_PLOTTER_WINDOW_REFRESH_PERIOD = 0.1
 
 COLORS = itertools.cycle(("r", "g", "b", "c", "m", "y"))
 
-# The "hud" style of the line plots: colors of the panel, its axes and its text, and of the lines and their means
+# The "hud" style of the line plots: colors of the panel, its axes and its text, and of the lines, each mean taking the
+# color of its line
 HUD_PANEL_COLOR = (0.055, 0.07, 0.10, 0.82)
 HUD_BORDER_COLOR = (0.27, 0.34, 0.45, 1.0)
 HUD_AXES_COLOR = (0.086, 0.11, 0.157, 0.9)
@@ -63,7 +64,6 @@ HUD_GRID_COLOR = (0.22, 0.27, 0.35, 1.0)
 HUD_TEXT_COLOR = (0.92, 0.95, 0.99, 1.0)
 HUD_TICK_COLOR = (0.61, 0.67, 0.75, 1.0)
 HUD_LINE_COLORS = ("#48e0ff", "#ff6fae", "#8cf27a", "#c8a2ff", "#ffd84a", "#ff9a5c")
-HUD_MEAN_COLORS = ("#ffc460", "#ffd1e6", "#e4ffb0", "#ede0ff", "#fff1b3", "#ffd6bd")
 HUD_FONT_SIZE = 8.5
 # The layout of the line plots writing their latest values, in points: the height of a row of text, the margin around
 # the figure, the room of the tick labels left of and below the axes, and the gap between two subplots
@@ -601,10 +601,8 @@ class MPLLinePlotter(BaseMPLPlotter):
             subplot_mean_lines = []
             subplot_texts = []
             for i_channel, (color, channel_label) in enumerate(zip(COLORS, channel_labels)):
-                mean_color = color
                 if is_hud:
                     color = HUD_LINE_COLORS[i_channel % len(HUD_LINE_COLORS)]
-                    mean_color = HUD_MEAN_COLORS[i_channel % len(HUD_MEAN_COLORS)]
                 is_plotted = channel_label not in self._options.text_only_labels
                 # A line written alone takes no entry in the legend
                 (line,) = ax.plot(
@@ -620,10 +618,10 @@ class MPLLinePlotter(BaseMPLPlotter):
                     (mean_line,) = ax.plot(
                         [],
                         [],
-                        color=mean_color,
+                        color=color,
                         label=f"{channel_label} ({self._options.mean_window}-avg)" if is_plotted else "_nolegend_",
                         linewidth=2.2,
-                        linestyle="-" if is_hud else "--",
+                        linestyle="--",
                         visible=is_plotted,
                     )
                     subplot_mean_lines.append(mean_line)

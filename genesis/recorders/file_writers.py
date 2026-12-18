@@ -93,6 +93,8 @@ class VideoFileWriter(BaseFileWriter):
         n_tiles = len(tiles_width)
         if is_tiled:
             frame = np.concatenate(frame, axis=1)
+        # The overlays of the top corners start below the labels
+        labels_bottom = 0
         if self._options.labels:
             if len(self._options.labels) != n_tiles:
                 gs.raise_exception(
@@ -116,6 +118,7 @@ class VideoFileWriter(BaseFileWriter):
                     outline=LABEL_BORDER_COLOR,
                 )
                 draw.text((x, y), label, font=font, fill=LABEL_TEXT_COLOR)
+                labels_bottom = max(labels_bottom, bottom + LABEL_PADDING)
             frame = np.array(Image.alpha_composite(image, layer).convert("RGB"))
         if not self._options.overlays:
             return frame
@@ -130,7 +133,7 @@ class VideoFileWriter(BaseFileWriter):
         if isinstance(corners, str):
             corners = (corners,) * len(self._options.overlays)
         # The overlays sharing a corner are stacked from it
-        offsets = dict.fromkeys(corners, OVERLAY_MARGIN)
+        offsets = {corner: (labels_bottom if corner.startswith("top") else 0) + OVERLAY_MARGIN for corner in corners}
         for overlay, corner in zip(self._options.overlays, corners):
             offset = offsets[corner]
             is_top = corner.startswith("top")
