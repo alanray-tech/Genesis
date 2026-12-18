@@ -3,6 +3,7 @@ import contextlib
 import math
 import os
 import time
+from collections.abc import Callable
 
 import numpy as np
 from PIL import Image
@@ -138,9 +139,13 @@ class StepTimer:
     two steps as well, so its inverse is the rate the loop achieves. A step that `start` opens and `step` never closes
     leaves no trace, as the next `start` discards it. The first step has no period. The code timing a phase declares it
     with `add_phases` before the first step, so that a log laid out once lists every phase a step may time.
+
+    The time is read from `clock` at every boundary of a phase or a step. A clock that waits for a device to finish its
+    work before reading the time makes the timings cover the work the device runs asynchronously.
     """
 
-    def __init__(self):
+    def __init__(self, clock: Callable[[], float] = time.perf_counter):
+        self._clock = clock
         self._step_start: float | None = None
         self._previous_step_start: float | None = None
         self._phase_open: tuple[str, float] | None = None
@@ -164,7 +169,7 @@ class StepTimer:
 
     def start(self):
         """Open a step: the phases timed from here on belong to it."""
-        self._step_start = time.perf_counter()
+        self._step_start = self._clock()
         self._phase_open = None
         self._phases_time.clear()
 
@@ -175,13 +180,13 @@ class StepTimer:
         previous `start_phase` stops here.
         """
         self.stop_phase()
-        self._phase_open = (phase, time.perf_counter())
+        self._phase_open = (phase, self._clock())
 
     def stop_phase(self):
         """Stop the phase `start_phase` opened, adding its time to what the phase already took in this step."""
         if self._phase_open is not None:
             phase, tic = self._phase_open
-            self._phases_time[phase] = self._phases_time.get(phase, 0.0) + time.perf_counter() - tic
+            self._phases_time[phase] = self._phases_time.get(phase, 0.0) + self._clock() - tic
             self._phase_open = None
 
     @contextlib.contextmanager
@@ -190,16 +195,16 @@ class StepTimer:
 
         Blocks nest, each adding to its own phase.
         """
-        tic = time.perf_counter()
+        tic = self._clock()
         try:
             yield
         finally:
-            self._phases_time[phase] = self._phases_time.get(phase, 0.0) + time.perf_counter() - tic
+            self._phases_time[phase] = self._phases_time.get(phase, 0.0) + self._clock() - tic
 
     def step(self):
         """Close the step, keeping its timings in `timings` until the next one."""
         self.stop_phase()
-        self._phases_time["step"] = time.perf_counter() - self._step_start
+        self._phases_time["step"] = self._clock() - self._step_start
         if self._previous_step_start is not None:
             self._phases_time["period"] = self._step_start - self._previous_step_start
         self._timings = dict(self._phases_time)

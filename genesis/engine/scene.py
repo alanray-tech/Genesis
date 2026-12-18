@@ -2119,7 +2119,8 @@ class Scene(BuildableMixin, RBC):
         first step has no `period`. The values are raw, so a quantity read from them every step is smoothed with a
         `RunningMean` (in genesis.utils.tools). On the GPU backends a phase covers the host work of launching its
         kernels, which the device completes asynchronously, so the phases split the step on the CPU backend, and `step`
-        holds on every backend once it reads the device back.
+        holds on every backend once it reads the device back. With `ProfilingOptions.sync_timings`, every phase waits
+        for the device, and the phases split the step on every backend.
         """
         return self._sim.step_timer.timings
 

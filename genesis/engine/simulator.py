@@ -1,11 +1,14 @@
 import contextlib
 import os
+import time
 import weakref
 from collections.abc import Iterable, Iterator
 from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
 import torch
+
+import quadrants as qd
 
 import genesis as gs
 from genesis.engine.solvers.base_solver import BACKWARD_ERROR_CODE
@@ -82,7 +85,19 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
 
     def __init__(self, scene: "Scene", options: "SceneOptions"):
         self._scene = scene
-        self._step_timer = StepTimer()
+        if options.profiling.sync_timings:
+            # Quadrants kernels and torch operations run asynchronously on a device, each on streams of their own
+            def read_synced_clock():
+                qd.sync()
+                if gs.device.type == "cuda":
+                    torch.cuda.synchronize()
+                elif gs.device.type == "mps":
+                    torch.mps.synchronize()
+                return time.perf_counter()
+
+            self._step_timer = StepTimer(read_synced_clock)
+        else:
+            self._step_timer = StepTimer()
 
         # options
         self.options = options.sim

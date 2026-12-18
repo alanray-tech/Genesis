@@ -7,8 +7,11 @@ import time
 
 import numpy as np
 import pytest
+import torch
 
 import av
+
+import quadrants as qd
 
 import genesis as gs
 from genesis.recorders.file_writers import OVERLAY_MARGIN
@@ -304,6 +307,47 @@ def test_file_writers(tmp_path):
     is_paused = False
     scene.step()
     assert scene.timings["period"] > timings["step"] > 0.0
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("backend", [gs.cuda])
+def test_timings_device_sync():
+    STEPS = 40
+    WARMUP_STEPS = 10
+
+    scene = gs.Scene(
+        profiling_options=gs.options.ProfilingOptions(
+            show_FPS=False,
+            sync_timings=True,
+        ),
+        show_viewer=False,
+    )
+    scene.add_entity(
+        gs.morphs.Plane(),
+    )
+    for i_box in range(8):
+        scene.add_entity(
+            gs.morphs.Box(
+                size=(0.1, 0.1, 0.1),
+                pos=(0.0, 0.0, 0.1 + 0.12 * i_box),
+            ),
+        )
+    # Enough environments for the device to take far longer than the host launching its kernels
+    scene.build(n_envs=4096)
+
+    # The physics phase covers the device running the physics, which takes most of a step waited for until the device is
+    # done. Its kernels are launched asynchronously, so a phase timing the host alone would take a small share of it.
+    physics_shares = []
+    for i_step in range(STEPS):
+        qd.sync()
+        torch.cuda.synchronize()
+        tic = time.perf_counter()
+        scene.step()
+        qd.sync()
+        torch.cuda.synchronize()
+        if i_step >= WARMUP_STEPS:
+            physics_shares.append(scene.timings["physics"] / (time.perf_counter() - tic))
+    assert np.median(physics_shares) > 0.5
 
 
 def _exit_with_recordings_child(args: list[str]):
